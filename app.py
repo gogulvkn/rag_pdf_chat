@@ -1,11 +1,18 @@
 import os
 import re
 
+import spaces
+
+@spaces.GPU
+def _gpu_stub():
+    return None
+
 import chromadb
 import gradio as gr
 from openai import OpenAI
 from pypdf import PdfReader
 from sentence_transformers import CrossEncoder, SentenceTransformer
+
 
 BACKEND = os.getenv("BACKEND", "groq")          # "groq", "hf" or "ollama"
 OLLAMA_MODEL = "qwen2.5:1.5b"
