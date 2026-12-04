@@ -1,0 +1,40 @@
+# Vector DB (rebuilt on startup)
+db/
+
+# Secrets
+.env
+*.env
+.streamlit/secrets.toml
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Gradio / HF caches
+.gradio/
+flagged/
+.cache/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Don't commit PDFs except the demo one
+*.pdf
+!data/sample.pdf
+
+
+# Local run scripts (they usually contain API keys)
+*.cmd
+*.bat
+cmd*.txt
+
+# Groq / key notes
+groq*.txt
+grok*.txt
+*key*.txtrag_notebook.ipynb

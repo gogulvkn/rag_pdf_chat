@@ -1,0 +1,7 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch
+chromadb
+sentence-transformers
+pypdf
+openai
+huggingface_hub
