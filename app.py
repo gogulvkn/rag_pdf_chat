@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import re
 
 try:
@@ -10,13 +11,11 @@ except ImportError:
             return fn
     spaces = _DummySpaces()
 
-@spaces.GPU
-def _gpu_stub():
-    return None
 
 @spaces.GPU
 def _gpu_stub():
     return None
+
 
 import chromadb
 import gradio as gr
@@ -24,16 +23,20 @@ from openai import OpenAI
 from pypdf import PdfReader
 from sentence_transformers import CrossEncoder, SentenceTransformer
 
+BASE_DIR = Path(__file__).resolve().parent
+DB_PATH = os.getenv("DB_PATH", str(BASE_DIR / "db"))
+SAMPLE_PDF = os.getenv("SAMPLE_PDF", str(BASE_DIR / "data" / "sample.pdf"))
 
-BACKEND = os.getenv("BACKEND", "groq")          # "groq", "hf" or "ollama"
-OLLAMA_MODEL = "qwen2.5:1.5b"
-HF_MODEL = "meta-llama/Llama-3.1-8B-Instruct"
-GROQ_MODEL = "openai/gpt-oss-20b"
-SAMPLE_PDF = "data/sample.pdf"
+BACKEND = os.getenv("BACKEND", "groq")  # "groq", "hf", or "ollama"
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b")
+HF_MODEL = os.getenv("HF_MODEL", "meta-llama/Llama-3.1-8B-Instruct")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
+
+os.makedirs(DB_PATH, exist_ok=True)
 
 embedder = SentenceTransformer("all-MiniLM-L6-v2")
 reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
-col = chromadb.PersistentClient(path="./db").get_or_create_collection(
+col = chromadb.PersistentClient(path=DB_PATH).get_or_create_collection(
     "docs_v2", metadata={"hnsw:space": "cosine"}
 )
 
@@ -63,6 +66,16 @@ def chunk(text, size=600, overlap=100):
     return chunks
 
 
+def _resolve_file_path(file_item):
+    if isinstance(file_item, (str, os.PathLike)):
+        return os.fspath(file_item)
+    if isinstance(file_item, dict) and "path" in file_item:
+        return file_item["path"]
+    if hasattr(file_item, "name") and file_item.name:
+        return file_item.name
+    raise ValueError(f"Unsupported uploaded file object: {type(file_item)}")
+
+
 def ingest(path):
     name = os.path.basename(path)
     ids, docs, metas = [], [], []
@@ -79,7 +92,7 @@ def ingest(path):
             embeddings=embedder.encode(docs).tolist(),
             metadatas=metas,
         )
-    print(f"[INGEST] {name}: {len(reader.pages)} pages -> {len(docs)} chunks")
+    print(f"[INGEST] {name}: {len(reader.pages)} pages -> {len(docs)} chunks (db={DB_PATH})")
     return len(docs)
 
 
@@ -90,12 +103,20 @@ def indexed_sources():
 
 
 if col.count() == 0 and os.path.exists(SAMPLE_PDF):
-    ingest(SAMPLE_PDF)
+    try:
+        ingest(SAMPLE_PDF)
+    except Exception as e:
+        print(f"[INGEST ERROR] {SAMPLE_PDF}: {e}")
 
 
 # ---------- Retrieval ----------
 def retrieve(question, sources, k=6, pool=15):
-    effective_pool = max(pool, 15 * max(1, len(sources)))
+    total_items = col.count()
+    if total_items == 0 or not sources:
+        print(f"[RETRIEVE] Empty collection or no sources selected: question={question!r} sources={sources}")
+        return [], []
+
+    effective_pool = min(max(pool, 15 * len(sources)), total_items)
     res = col.query(
         query_embeddings=embedder.encode([question]).tolist(),
         n_results=effective_pool,
@@ -108,9 +129,10 @@ def retrieve(question, sources, k=6, pool=15):
         return [], []
 
     scores = reranker.predict([(question, d) for d in docs])
-    order = sorted(range(len(docs)), key=lambda i: -scores[i])[:k]
+    top_k = min(k, len(docs))
+    order = sorted(range(len(docs)), key=lambda i: -scores[i])[:top_k]
 
-    print(f"\n[RETRIEVE] Q: {question} | sources={sources} | pool={effective_pool} -> top {k}")
+    print(f"\n[RETRIEVE] Q: {question} | sources={sources} | pool={effective_pool} -> top {top_k}")
     for rank, idx in enumerate(order, start=1):
         preview = docs[idx].replace("\n", " ")[:120]
         print(f"  #{rank} score={scores[idx]:.4f} [{metas[idx]['source']} p.{metas[idx]['page']}] {preview}...")
@@ -140,8 +162,11 @@ def stream_answer(question, docs):
             api_key=os.environ["GROQ_API_KEY"],
         )
         stream = client.chat.completions.create(
-            model=GROQ_MODEL, messages=messages,
-            temperature=0.2, max_tokens=800, stream=True,
+            model=GROQ_MODEL,
+            messages=messages,
+            temperature=0.2,
+            max_tokens=800,
+            stream=True,
         )
         for part in stream:
             if part.choices and part.choices[0].delta.content:
@@ -149,10 +174,14 @@ def stream_answer(question, docs):
 
     elif BACKEND == "hf":
         from huggingface_hub import InferenceClient
+
         client = InferenceClient(api_key=os.environ["HF_TOKEN"])
         stream = client.chat.completions.create(
-            model=HF_MODEL, messages=messages,
-            temperature=0.2, max_tokens=400, stream=True,
+            model=HF_MODEL,
+            messages=messages,
+            temperature=0.2,
+            max_tokens=400,
+            stream=True,
         )
         for part in stream:
             if part.choices and part.choices[0].delta.content:
@@ -160,8 +189,11 @@ def stream_answer(question, docs):
 
     else:  # ollama (local only)
         import ollama
+
         for part in ollama.chat(
-            model=OLLAMA_MODEL, messages=messages, stream=True,
+            model=OLLAMA_MODEL,
+            messages=messages,
+            stream=True,
             options={"num_ctx": 4096, "temperature": 0.2, "num_predict": 300},
             keep_alive="30m",
         ):
@@ -182,8 +214,12 @@ def index_files(files):
         return "Upload at least one PDF.", gr.update()
     msgs = []
     for f in files:
-        path = f if isinstance(f, str) else f.name
-        msgs.append(f"{os.path.basename(path)}: {ingest(path)} chunks")
+        try:
+            path = _resolve_file_path(f)
+            count = ingest(path)
+            msgs.append(f"{os.path.basename(path)}: {count} chunks")
+        except Exception as e:
+            msgs.append(f"Error indexing file: {e}")
     srcs = indexed_sources()
     return "\n".join(msgs), gr.update(choices=srcs, value=srcs)
 
@@ -224,12 +260,12 @@ with gr.Blocks(title="Chat with your PDFs") as demo:
             status = gr.Textbox(label="Status", interactive=False, lines=3)
             srcs = indexed_sources()
             selected = gr.CheckboxGroup(choices=srcs, value=srcs, label="Search in")
-            gr.Markdown(f"Backend: `{BACKEND}`")
+            gr.Markdown(f"Backend: `{BACKEND}` · DB: `{DB_PATH}`")
         with gr.Column(scale=3):
             try:
-                chat = gr.Chatbot(type="messages", height=480)   # Gradio 5.x
+                chat = gr.Chatbot(type="messages", height=480)  # Gradio 5.x
             except TypeError:
-                chat = gr.Chatbot(height=480)                    # Gradio 6.x (messages is default)
+                chat = gr.Chatbot(height=480)  # Gradio 6.x (messages is default)
 
             box = gr.Textbox(placeholder="Ask a question about your documents", show_label=False)
             with gr.Accordion("Sources", open=False):
