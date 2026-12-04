@@ -195,4 +195,4 @@ with gr.Blocks(title="Chat with your PDFs") as demo:
     index_btn.click(index_files, files, [status, selected])
     box.submit(respond, [box, chat, selected], [chat, box, sources_view])
 
-demo.queue().launch()
+demo.queue().launch(ssr_mode=False)
