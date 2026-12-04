@@ -11,7 +11,7 @@ short_description: Chat with PDFs using reranked RAG and page citations
 
 Ask questions about one or more PDFs and get answers with **page-level citations**. Built from scratch (no LangChain) to understand every step of a RAG pipeline.
 
-**Live demo:** https://huggingface.co/spaces/gogulvkn/rag-pdf-chat
+**Live demo:** https://huggingface.co/spaces/gogulvkn/rag_pdf_chat
 
 ![demo](docs/demo.gif)
 
@@ -50,7 +50,7 @@ python eval/eval.py        # baseline vs reranked
 
 ## Run locally
 ```bash
-git clone https://github.com/gogulvkn/rag-pdf-chat
+git clone https://github.com/gogulvkn/rag_pdf_chat
 cd rag-pdf-chat
 pip install -r requirements.txt
 
