@@ -1,7 +1,18 @@
 import os
 import re
 
-import spaces
+try:
+    import spaces
+except ImportError:
+    class _DummySpaces:
+        @staticmethod
+        def GPU(fn):
+            return fn
+    spaces = _DummySpaces()
+
+@spaces.GPU
+def _gpu_stub():
+    return None
 
 @spaces.GPU
 def _gpu_stub():
@@ -28,15 +39,25 @@ col = chromadb.PersistentClient(path="./db").get_or_create_collection(
 
 
 # ---------- Indexing ----------
-def chunk(text, size=800, overlap=100):
-    sentences = re.split(r"(?<=[.!?])\s+", text)
+def chunk(text, size=600, overlap=100):
+    # Preserve line breaks so list items and table rows stay readable
+    cleaned = re.sub(r"[ \t]+", " ", text)
+    cleaned = re.sub(r"\n{2,}", "\n", cleaned).strip()
+    if not cleaned:
+        return []
+
+    units = re.split(r"(?<=[.!?])\s+|\n+", cleaned)
     chunks, current = [], ""
-    for s in sentences:
-        if len(current) + len(s) > size and current:
+    for u in units:
+        u = u.strip()
+        if not u:
+            continue
+        sep = "\n" if current and (u.startswith("•") or u.startswith("-") or "|" in u) else " "
+        if len(current) + len(sep) + len(u) > size and current:
             chunks.append(current.strip())
-            current = current[-overlap:] + " " + s
+            current = (current[-overlap:] + sep + u).strip()
         else:
-            current += " " + s
+            current = (current + sep + u).strip()
     if current.strip():
         chunks.append(current.strip())
     return chunks
@@ -45,7 +66,8 @@ def chunk(text, size=800, overlap=100):
 def ingest(path):
     name = os.path.basename(path)
     ids, docs, metas = [], [], []
-    for page_no, page in enumerate(PdfReader(path).pages, start=1):
+    reader = PdfReader(path)
+    for page_no, page in enumerate(reader.pages, start=1):
         for i, c in enumerate(chunk(page.extract_text() or "")):
             ids.append(f"{name}-p{page_no}-{i}")
             docs.append(c)
@@ -57,6 +79,7 @@ def ingest(path):
             embeddings=embedder.encode(docs).tolist(),
             metadatas=metas,
         )
+    print(f"[INGEST] {name}: {len(reader.pages)} pages -> {len(docs)} chunks")
     return len(docs)
 
 
@@ -71,15 +94,27 @@ if col.count() == 0 and os.path.exists(SAMPLE_PDF):
 
 
 # ---------- Retrieval ----------
-def retrieve(question, sources, k=5, pool=15):
+def retrieve(question, sources, k=6, pool=15):
+    effective_pool = max(pool, 15 * max(1, len(sources)))
     res = col.query(
         query_embeddings=embedder.encode([question]).tolist(),
-        n_results=pool,
+        n_results=effective_pool,
         where={"source": {"$in": sources}},
     )
-    docs, metas = res["documents"][0], res["metadatas"][0]
+    docs = res["documents"][0] if res["documents"] else []
+    metas = res["metadatas"][0] if res["metadatas"] else []
+    if not docs:
+        print(f"[RETRIEVE] No docs found for question={question!r} sources={sources}")
+        return [], []
+
     scores = reranker.predict([(question, d) for d in docs])
     order = sorted(range(len(docs)), key=lambda i: -scores[i])[:k]
+
+    print(f"\n[RETRIEVE] Q: {question} | sources={sources} | pool={effective_pool} -> top {k}")
+    for rank, idx in enumerate(order, start=1):
+        preview = docs[idx].replace("\n", " ")[:120]
+        print(f"  #{rank} score={scores[idx]:.4f} [{metas[idx]['source']} p.{metas[idx]['page']}] {preview}...")
+
     return [docs[i] for i in order], [metas[i] for i in order]
 
 
@@ -127,7 +162,7 @@ def stream_answer(question, docs):
         import ollama
         for part in ollama.chat(
             model=OLLAMA_MODEL, messages=messages, stream=True,
-            options={"num_ctx": 2048, "temperature": 0.2, "num_predict": 300},
+            options={"num_ctx": 4096, "temperature": 0.2, "num_predict": 300},
             keep_alive="30m",
         ):
             yield part["message"]["content"]
@@ -160,7 +195,8 @@ def respond(message, history, selected):
         yield history, "", ""
         return
 
-    docs, metas = retrieve(message, selected, k=3 if BACKEND == "ollama" else 5)
+    k = 4 if BACKEND == "ollama" else 6
+    docs, metas = retrieve(message, selected, k=k)
     sources_md = format_sources(docs, metas)
     history.append({"role": "assistant", "content": ""})
     answer = ""
@@ -194,7 +230,7 @@ with gr.Blocks(title="Chat with your PDFs") as demo:
                 chat = gr.Chatbot(type="messages", height=480)   # Gradio 5.x
             except TypeError:
                 chat = gr.Chatbot(height=480)                    # Gradio 6.x (messages is default)
- 
+
             box = gr.Textbox(placeholder="Ask a question about your documents", show_label=False)
             with gr.Accordion("Sources", open=False):
                 sources_view = gr.Markdown()
