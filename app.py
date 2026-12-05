@@ -34,8 +34,12 @@ GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 
 os.makedirs(DB_PATH, exist_ok=True)
 
-embedder = SentenceTransformer("all-MiniLM-L6-v2")
-reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+#embedder = SentenceTransformer("all-MiniLM-L6-v2")
+#reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
+
+embedder = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2", device="cpu")
+
 col = chromadb.PersistentClient(path=DB_PATH).get_or_create_collection(
     "docs_v2", metadata={"hnsw:space": "cosine"}
 )
